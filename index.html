@@ -173,7 +173,6 @@
             <div class="mt-5 border-t border-zinc-100 pt-3 flex flex-wrap justify-between items-center gap-3">
                 <div class="flex flex-wrap items-center gap-2">
                     <button id="modalSpecialDateBtn" class="bg-amber-600 hover:bg-amber-700 text-white font-bold text-sm px-4 py-2 rounded-xl transition shadow-md hidden">⛈️ 設定/修改本日特殊標記</button>
-                    <!-- 🔒 SUPER / XH 專屬當日上限鎖定/解鎖按鈕 -->
                     <button id="modalLockDayBtn" class="bg-rose-600 hover:bg-rose-700 text-white font-bold text-sm px-4 py-2 rounded-xl transition shadow-md hidden">🔒 鎖定當日上限</button>
                 </div>
                 <button id="modalSaveFieldsBtn" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm px-5 py-2 rounded-xl transition shadow-md hidden">💾 儲存內容變更</button>
@@ -256,7 +255,7 @@
         <!-- 快速新增表單區 -->
         <form id="scheduleForm" class="flex flex-col gap-4 bg-zinc-50/90 p-5 rounded-xl mb-6 border border-zinc-200/60 shadow-xs">
             
-            <!-- 第一排：日期、部門/站點、作業項目、機台所在(手動輸入)、移動到哪、機台狀態、需求協助、機台名稱、負責人 -->
+            <!-- 第一排：日期、部門/站點(含2樓)、作業項目、機台所在、移動到哪、機台狀態、需求協助、機台名稱、負責人 -->
             <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-9 gap-3">
                 <div>
                     <label class="block text-xs font-bold text-zinc-500 tracking-wider mb-1.5">預約日期</label>
@@ -269,6 +268,7 @@
                         <option value="BE/Recon">BE/Recon</option>
                         <option value="RDL">RDL</option>
                         <option value="FC">FC</option>
+                        <option value="2樓">2樓</option>
                     </select>
                 </div>
                 <div>
@@ -379,6 +379,7 @@
                         <option value="BE/Recon">BE/Recon</option>
                         <option value="RDL">RDL</option>
                         <option value="FC">FC</option>
+                        <option value="2樓">2樓</option>
                     </select>
                 </div>
                 <button id="resetFilterBtn" class="bg-zinc-200 hover:bg-zinc-300 text-zinc-700 font-bold text-xs px-3 py-1.5 rounded-lg transition border border-zinc-300">清除篩選</button>
@@ -459,11 +460,11 @@
 
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
-        // 🚀 引入 query 與 where 查詢功能以實現分段載入提速
         import { getFirestore, collection, doc, setDoc, deleteDoc, onSnapshot, getDocs, writeBatch, updateDoc, query, where } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
         const GATE_PASSWORD = "kl"; 
         const BACKEND_SECRET = "kldriver_secure_key_999"; 
+        const ORDER_START_DATE = "2026-12-15";
 
         const ADMIN_PASSWORDS = {
             "BEkldr": "BE/Recon",
@@ -520,11 +521,29 @@
             if (endExportInput) endExportInput.value = lastDayOfMonth;
         } catch (e) { console.error("Export date init:", e); }
 
-        // 🚀 提速優化核心：計算 60 天前的日期作為監聽與載入起點 (只載入近 60 天及未來排程)
+        // 載入近 60 天起排程（優化讀取效能）
         const pastDateLimit = new Date();
         pastDateLimit.setDate(pastDateLimit.getDate() - 60);
         const filterStartDate = `${pastDateLimit.getFullYear()}-${String(pastDateLimit.getMonth() + 1).padStart(2, '0')}-${String(pastDateLimit.getDate()).padStart(2, '0')}`;
         const recentScheduleQuery = query(scheduleRef, where("date", ">=", filterStartDate));
+
+        function isOrderingEnabled(dateStr) {
+            if (!dateStr) return false;
+            const cleanDate = dateStr.toString().trim().replace(/\//g, '-');
+            return cleanDate >= ORDER_START_DATE;
+        }
+
+        function canManageDept(adminDept, docDept) {
+            if (!adminDept) return false;
+            if (adminDept === "SUPER_ADMIN") return true;
+            const clean = (str) => (str || "").replace('-', '/');
+            const cAdmin = clean(adminDept);
+            const cDoc = clean(docDept);
+            if (cAdmin === cDoc) return true;
+            // FC 密碼可同時管理 FC 與 2樓
+            if (cAdmin === "FC" && (cDoc === "FC" || cDoc === "2樓")) return true;
+            return false;
+        }
 
         function toggleFormMachineOrigin() {
             const statusEl = document.getElementById('machineStatus');
@@ -549,6 +568,29 @@
             }
         }
         window.toggleModalMachineOrigin = toggleModalMachineOrigin;
+
+        // 選取「2樓」站點時自動填入並鎖定機台所在為 2F
+        const deptSelectEl = document.getElementById('department');
+        const floorInputEl = document.getElementById('floor');
+        if (deptSelectEl && floorInputEl) {
+            deptSelectEl.addEventListener('change', () => {
+                if (deptSelectEl.value === '2樓') {
+                    floorInputEl.value = '2F';
+                    floorInputEl.readOnly = true;
+                    floorInputEl.dataset.autoLocked = 'true';
+                    floorInputEl.classList.remove('bg-white', 'text-zinc-800', 'border-zinc-200');
+                    floorInputEl.classList.add('bg-orange-50', 'text-orange-900', 'font-bold', 'border-orange-300', 'cursor-not-allowed');
+                } else {
+                    if (floorInputEl.dataset.autoLocked === 'true') {
+                        floorInputEl.value = '';
+                        delete floorInputEl.dataset.autoLocked;
+                    }
+                    floorInputEl.readOnly = false;
+                    floorInputEl.classList.remove('bg-orange-50', 'text-orange-900', 'font-bold', 'border-orange-300', 'cursor-not-allowed');
+                    floorInputEl.classList.add('bg-white', 'text-zinc-800', 'border-zinc-200');
+                }
+            });
+        }
 
         function applyCalendarDayBadges() {
             document.querySelectorAll('.fc-daygrid-day[data-date]').forEach(td => {
@@ -738,7 +780,8 @@
                 "BE/Recon": "#1d4ed8",  
                 "BE-Recon": "#1d4ed8",
                 "RDL": "#c2410c",       
-                "FC": "#047857"         
+                "FC": "#047857",
+                "2樓": "#f97316"
             };
             if (fixedColors[deptName]) return fixedColors[deptName];
             let hash = 0;
@@ -824,10 +867,15 @@
 
                     if (currentAdminDept === "SUPER_ADMIN") {
                         if (roleDisplay) {
-                            roleDisplay.innerText = `⚡ 核心管理員：[SUPER ADMIN] 資料庫最高控制主權已開通`;
+                            roleDisplay.innerText = `⚡ 核心管理員：[SUPER ADMIN] 資料庫最高控制主權與排序權限已開通`;
                             roleDisplay.className = "font-bold text-red-600";
                         }
                         if (superWrapper) superWrapper.classList.remove('hidden'); 
+                    } else if (currentAdminDept === "FC") {
+                        if (roleDisplay) {
+                            roleDisplay.innerText = `👑 最高特權：[FC / 2樓] 站點維護員 (已開啟專屬快速編輯功能)`;
+                            roleDisplay.className = "font-bold text-emerald-700";
+                        }
                     } else {
                         if (roleDisplay) {
                             roleDisplay.innerText = `👑 最高特權：[${currentAdminDept}] 站點維護員 (已開啟專屬快速編輯功能)`;
@@ -837,14 +885,15 @@
 
                     adminInput.style.display = "none";
                     adminLoginBtn.style.display = "none";
-                    alert(`🎉 權限驗證成功！現已成功開通 [${currentAdminDept}] 專屬維護功能。`);
+                    const deptLabel = currentAdminDept === "FC" ? "FC / 2樓" : currentAdminDept;
+                    alert(`🎉 權限驗證成功！現已成功開通 [${deptLabel}] 專屬維護功能。`);
                 } else { 
                     alert("⚠️ 特權金鑰錯誤！權限驗證失敗，請重新輸入。"); 
                 }
             });
         }
 
-        // 雲端監聽：特殊日期與跑馬燈
+        // 雲端監聽：特殊日期、鎖定日期、跑馬燈
         onSnapshot(specialDatesDocRef, (snap) => {
             if (snap.exists() && snap.data().marks) {
                 specialDatesMap = snap.data().marks;
@@ -875,51 +924,297 @@
             }
         });
 
-        // 🚀 核心優化：監聽範圍限定為近 60 天起之排程，大幅降低每秒連線傳輸與解析負擔
+        // 監聽近 60 天起之排程，並為 2026-12-15（含）之後計算當日排序編號
         onSnapshot(recentScheduleQuery, (snapshot) => {
             globalEventsArray = []; 
             localSchedules = [];
             let totalSchedulesCount = 0;
 
+            const rawList = [];
             snapshot.forEach((docSnap) => {
                 const data = docSnap.data();
                 if (data.date && data.department) {
-                    localSchedules.push({ id: docSnap.id, ...data }); 
+                    rawList.push({ id: docSnap.id, ...data });
                     totalSchedulesCount++;
+                }
+            });
 
-                    const colorValue = getDeptColor(data.department);
+            // 依日期分組計算 12/15 起的穩定順序編號 (1, 2, 3...)
+            const dayGroups = {};
+            rawList.forEach(item => {
+                const cleanDate = item.date.toString().trim().replace(/\//g, '-');
+                if (!dayGroups[cleanDate]) dayGroups[cleanDate] = [];
+                dayGroups[cleanDate].push(item);
+            });
 
-                    globalEventsArray.push({
-                        id: docSnap.id, 
-                        start: data.date, 
-                        allDay: true, 
-                        backgroundColor: colorValue, 
-                        borderColor: colorValue,
-                        extendedProps: { 
-                            floor: data.floor || "", 
-                            target_floor: data.target_floor || "6F",
-                            move_status: data.move_status || ((data.floor === "6F") ? "已完成" : "未完成"),
-                            department: data.department, 
-                            machine: data.machine, 
-                            timePeriod: data.time || "新機(國內)", 
-                            container_type: data.container_type || "",
-                            worker_name: data.worker_name, 
-                            workType: data.workType || "吊運", 
-                            weight_count: data.weight_count || "", 
-                            main_weight: data.main_weight || "", 
-                            main_size: data.main_size || "", 
-                            crane_no: data.crane_no || "",
-                            po_no: data.po_no || "",
-                            is_relocate: data.is_relocate || false,
-                            remarks: data.remarks || "" 
-                        }
+            Object.keys(dayGroups).forEach(dateKey => {
+                const group = dayGroups[dateKey];
+                if (isOrderingEnabled(dateKey)) {
+                    group.sort((a, b) => {
+                        const ordA = (a.order_num !== undefined && a.order_num !== null && a.order_num !== '') ? parseInt(a.order_num, 10) : 999999;
+                        const ordB = (b.order_num !== undefined && b.order_num !== null && b.order_num !== '') ? parseInt(b.order_num, 10) : 999999;
+                        if (ordA !== ordB) return ordA - ordB;
+                        return (a.created_at || "").localeCompare(b.created_at || "");
+                    });
+                    group.forEach((item, idx) => {
+                        item.display_order = idx + 1;
+                    });
+                } else {
+                    group.forEach(item => {
+                        item.display_order = null;
                     });
                 }
             });
+
+            localSchedules = rawList;
+
+            rawList.forEach((data) => {
+                const colorValue = getDeptColor(data.department);
+                const sortVal = data.display_order ? data.display_order : 999999;
+
+                globalEventsArray.push({
+                    id: data.id, 
+                    start: data.date, 
+                    allDay: true, 
+                    backgroundColor: colorValue, 
+                    borderColor: colorValue,
+                    order_num: sortVal,
+                    extendedProps: { 
+                        floor: data.floor || "", 
+                        target_floor: data.target_floor || "6F",
+                        move_status: data.move_status || ((data.floor === "6F") ? "已完成" : "未完成"),
+                        department: data.department, 
+                        machine: data.machine, 
+                        timePeriod: data.time || "新機(國內)", 
+                        container_type: data.container_type || "",
+                        worker_name: data.worker_name, 
+                        workType: data.workType || "吊運", 
+                        weight_count: data.weight_count || "", 
+                        main_weight: data.main_weight || "", 
+                        main_size: data.main_size || "", 
+                        crane_no: data.crane_no || "",
+                        po_no: data.po_no || "",
+                        is_relocate: data.is_relocate || false,
+                        remarks: data.remarks || "",
+                        order_num: data.order_num || null,
+                        display_order: data.display_order || null
+                    }
+                });
+            });
+
             const totalSpan = document.getElementById('globalCraneTotalSpan');
             if (totalSpan) totalSpan.innerText = totalSchedulesCount;
             applyLiveFilters(); 
         });
+
+        // 👑 SUPER_ADMIN 專屬：上下調動 12/15 起單日排程順序
+        async function moveScheduleOrder(docId, dateStr, direction) {
+            if (currentAdminDept !== "SUPER_ADMIN") return;
+            if (!isOrderingEnabled(dateStr)) return;
+
+            const cleanTarget = dateStr.replace(/\//g, '-');
+            const dayItems = localSchedules
+                .filter(item => (item.date || "").toString().trim().replace(/\//g, '-') === cleanTarget)
+                .sort((a, b) => (a.display_order || 999999) - (b.display_order || 999999));
+
+            const currentIndex = dayItems.findIndex(i => i.id === docId);
+            if (currentIndex === -1) return;
+
+            const targetIndex = direction === 'UP' ? currentIndex - 1 : currentIndex + 1;
+            if (targetIndex < 0 || targetIndex >= dayItems.length) return;
+
+            // 交換位置並重新賦予連續編號 1..N
+            const temp = dayItems[currentIndex];
+            dayItems[currentIndex] = dayItems[targetIndex];
+            dayItems[targetIndex] = temp;
+
+            try {
+                const batch = writeBatch(db);
+                dayItems.forEach((item, idx) => {
+                    const newOrder = idx + 1;
+                    item.order_num = newOrder;
+                    item.display_order = newOrder;
+                    batch.update(doc(db, "kldr", item.id), { order_num: newOrder });
+                });
+                await batch.commit();
+                openDayOverviewModal(cleanTarget);
+            } catch (err) {
+                console.error("Order update error:", err);
+                alert("🚨 調整順序失敗！請確認 Firebase Rules 已更新並具備最高權限。");
+            }
+        }
+        window.moveScheduleOrder = moveScheduleOrder;
+
+        // 📅 開啟單日核心數據總覽彈窗
+        function openDayOverviewModal(targetDate) {
+            activeDateStr = targetDate;
+            const dayEvents = localSchedules.filter(item => {
+                if (!item.date) return false;
+                const dStr = item.date.toString().trim();
+                return dStr === targetDate || dStr.replace(/\//g, '-') === targetDate;
+            });
+            
+            const countBE = dayEvents.filter(e => e.department === "BE/Recon" || e.department === "BE-Recon").length;
+            const countFC = dayEvents.filter(e => e.department === "FC").length;
+            const count2F = dayEvents.filter(e => e.department === "2樓").length;
+            const countRDL = dayEvents.filter(e => e.department === "RDL").length;
+
+            const showOrderCol = isOrderingEnabled(targetDate);
+            const isSuper = (currentAdminDept === "SUPER_ADMIN");
+
+            let tableRowsHtml = "";
+            if (dayEvents.length > 0) {
+                const sortedEvents = [...dayEvents].sort((a, b) => {
+                    if (showOrderCol) {
+                        return (a.display_order || 999999) - (b.display_order || 999999);
+                    }
+                    const aTime = a.time || "";
+                    const bTime = b.time || "";
+                    return bTime.localeCompare(aTime);
+                });
+
+                sortedEvents.forEach((e, idx) => {
+                    const parsed = parseWorkerInfo(e.worker_name, e.weight_count);
+                    
+                    let typeBadge = `<span class="bg-red-100 text-red-800 border border-red-300 px-2 py-0.5 rounded-md text-xs font-black">🔴 吊運</span>`;
+                    if (e.workType === "電梯") {
+                        typeBadge = `<span class="bg-amber-100 text-amber-800 border border-amber-300 px-2 py-0.5 rounded-md text-xs font-black">🟡 電梯</span>`;
+                    } else if (e.workType === "平移") {
+                        typeBadge = `<span class="bg-blue-100 text-blue-800 border border-blue-300 px-2 py-0.5 rounded-md text-xs font-black">🔵 平移</span>`;
+                    }
+                    
+                    const deptColor = getDeptColor(e.department || "");
+                    const deptBadge = `<span class="text-white px-2 py-0.5 rounded-md text-xs font-bold shadow-xs" style="background-color: ${deptColor}">${e.department || '未填'}</span>`;
+                    
+                    const curF = e.floor || '1F';
+                    const targetF = e.target_floor || '未填';
+                    const autoStatus = (curF === targetF && targetF !== '未填') ? '已完成' : '未完成';
+                    const moveSt = e.move_status || autoStatus;
+                    const statusColor = moveSt === '已完成' ? 'text-emerald-700 bg-emerald-50 border-emerald-300' : 'text-amber-700 bg-amber-50 border-amber-300';
+                    
+                    const floorProgressHtml = `
+                        <div class="flex flex-col">
+                            <span class="font-extrabold text-zinc-900 text-xs">${curF} ➔ ${targetF}</span>
+                            <span class="text-[10px] font-bold border px-1 py-0.2 rounded w-max mt-0.5 ${statusColor}">(${moveSt})</span>
+                        </div>
+                    `;
+
+                    const relocateBadge = e.is_relocate ? `<span class="bg-amber-500 text-white font-extrabold px-1.5 py-0.5 rounded text-[10px] mr-1">🚚 移機</span>` : '';
+                    const statusStr = getMachineStatusText(e.time);
+                    const assistBadge = e.container_type ? `<span class="bg-emerald-100 text-emerald-900 border border-emerald-300 px-1.5 py-0.5 rounded text-xs font-bold ml-1">${e.container_type}</span>` : '';
+
+                    const remarksScrollBox = e.remarks 
+                        ? `<div class="max-h-[85px] overflow-y-auto pr-1 bg-zinc-50/70 p-1.5 rounded border border-zinc-200 text-zinc-500 text-xs font-medium break-words whitespace-pre-line text-left scrollbar-thin">${e.remarks}</div>`
+                        : `<span class="text-zinc-400 font-normal">-</span>`;
+
+                    let orderCellHtml = "";
+                    if (showOrderCol) {
+                        const orderNumDisplay = e.display_order || (idx + 1);
+                        orderCellHtml = `
+                            <td class="p-3 text-center">
+                                <div class="flex items-center justify-center gap-1.5">
+                                    <span class="bg-amber-300 text-zinc-950 font-black text-xs px-2 py-0.5 rounded border border-amber-400 shadow-xs">
+                                        ${orderNumDisplay}.
+                                    </span>
+                                    ${isSuper ? `
+                                        <div class="flex flex-col gap-0.5">
+                                            <button type="button" onclick="moveScheduleOrder('${e.id}', '${targetDate}', 'UP')" title="上移" class="text-[10px] bg-zinc-200 hover:bg-zinc-300 text-zinc-800 font-bold px-1 rounded cursor-pointer leading-none">▲</button>
+                                            <button type="button" onclick="moveScheduleOrder('${e.id}', '${targetDate}', 'DOWN')" title="下移" class="text-[10px] bg-zinc-200 hover:bg-zinc-300 text-zinc-800 font-bold px-1 rounded cursor-pointer leading-none">▼</button>
+                                        </div>
+                                    ` : ''}
+                                </div>
+                            </td>
+                        `;
+                    }
+
+                    tableRowsHtml += `<tr class="border-b border-zinc-200 hover:bg-zinc-50 transition text-zinc-800 font-semibold text-sm">
+                        ${orderCellHtml}
+                        <td class="p-3 font-bold">${relocateBadge}<span class="text-zinc-900">${statusStr}</span> ${assistBadge} <div class="mt-1">${typeBadge}</div></td>
+                        <td class="p-3">${floorProgressHtml}</td>
+                        <td class="p-3">${deptBadge}</td>
+                        <td class="p-3 text-zinc-900 font-black">${e.machine || '未填'}</td>
+                        <td class="p-3 font-bold text-zinc-700">${e.worker_name || parsed.displayName}</td>
+                        <td class="p-3 text-blue-800 font-extrabold text-xs">${e.weight_count || parsed.displayWeight || '(未填)'}</td>
+                        <td class="p-3 text-emerald-800 font-black text-xs">${e.crane_no || '-'}</td>
+                        <td class="p-3 text-zinc-900 text-xs font-bold">${e.main_weight || '-'}</td>
+                        <td class="p-3 text-zinc-900 text-xs font-bold">${e.main_size || '-'}</td>
+                        <td class="p-3 text-indigo-800 text-xs font-extrabold">${e.po_no || '-'}</td>
+                        <td class="p-3 max-w-[250px]">${remarksScrollBox}</td>
+                    </tr>`;
+                });
+            } else {
+                const colSpanCount = showOrderCol ? 12 : 11;
+                tableRowsHtml = `<tr><td colspan="${colSpanCount}" class="p-8 text-center text-zinc-400 font-medium text-sm">➔ 本日目前產線無任何吊運、電梯或平移預約排程</td></tr>`;
+            }
+
+            const orderHeaderHtml = showOrderCol ? `<th class="p-3 w-[85px] text-center">順序</th>` : '';
+            const superSortHint = (showOrderCol && isSuper) ? ` (⚡ 最高權限可點選 ▲/▼ 調動順序)` : '';
+
+            const tableContainerHtml = `
+                <div class="overflow-x-auto rounded-xl border border-zinc-200 shadow-xs bg-white mt-1 scrollbar-thin">
+                    <table class="w-full min-w-[1480px] text-left border-collapse">
+                        <thead>
+                            <tr class="bg-zinc-100 border-b border-zinc-200 text-zinc-700 font-extrabold text-xs tracking-wide whitespace-nowrap">
+                                ${orderHeaderHtml}
+                                <th class="p-3 w-[150px]">機台狀態 / 協助</th>
+                                <th class="p-3 w-[160px]">機台所在 ➔ 移動到哪</th>
+                                <th class="p-3 w-[100px]">站點</th>
+                                <th class="p-3 w-[150px]">預約機台名稱</th>
+                                <th class="p-3 w-[170px]">負責人姓名 / 連絡電話</th>
+                                <th class="p-3 w-[170px]">件數 / 總重 / 純設備重</th>
+                                <th class="p-3 w-[140px] text-emerald-800 font-black">🏷️ AP吊運單號</th>
+                                <th class="p-3 w-[130px] text-blue-800 font-black">⚙️ 機台最大重量</th>
+                                <th class="p-3 w-[130px] text-blue-800 font-black">📏 最大尺寸</th>
+                                <th class="p-3 w-[120px] text-indigo-800 font-black">📋 PO號碼</th>
+                                <th class="p-3 min-w-[200px]">詳細備註事項說明 (支援下拉滑動)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${tableRowsHtml}
+                        </tbody>
+                    </table>
+                </div>`;
+            
+            const markTagText = specialDatesMap[targetDate] ? `【${specialDatesMap[targetDate]}】` : '';
+            const lockStatusTag = lockedDatesMap[targetDate] ? `<span class="bg-rose-600 text-white font-black text-xs px-2 py-0.5 rounded shadow-xs ml-2">🔒 已達上限（已鎖定）</span>` : '';
+
+            document.getElementById('modalTitle').innerHTML = `📅 【 ${targetDate} 排程核心數據總覽 】 ${markTagText} ${lockStatusTag}`;
+            document.getElementById('modalStatsTitle').innerText = `➔ 當日總計機台 ➔ BE/Recon: ${countBE}台, FC: ${countFC}台, 2樓: ${count2F}台, RDL: ${countRDL}台${superSortHint}`;
+            
+            document.getElementById('modalBody').innerHTML = tableContainerHtml;
+            document.getElementById('modalDeleteBtn').classList.add('hidden'); 
+            document.getElementById('modalWorkTypeButtonsGroup').classList.add('hidden'); 
+            document.getElementById('modalSaveFieldsBtn').classList.add('hidden'); 
+            document.getElementById('modalCopyBtn').classList.add('hidden'); 
+
+            const markBtn = document.getElementById('modalSpecialDateBtn');
+            const lockDayBtn = document.getElementById('modalLockDayBtn');
+
+            if (isSuper) {
+                markBtn.classList.remove('hidden');
+                if (specialDatesMap[targetDate]) {
+                    markBtn.innerText = `⛈️ 編輯/清除本日特殊標記 (${specialDatesMap[targetDate]})`;
+                    markBtn.className = "bg-red-600 hover:bg-red-700 text-white font-bold text-sm px-4 py-2 rounded-xl transition shadow-md";
+                } else {
+                    markBtn.innerText = `⛈️ 設定本日特殊標記`;
+                    markBtn.className = "bg-amber-600 hover:bg-amber-700 text-white font-bold text-sm px-4 py-2 rounded-xl transition shadow-md";
+                }
+
+                lockDayBtn.classList.remove('hidden');
+                if (lockedDatesMap[targetDate]) {
+                    lockDayBtn.innerText = `🔓 解除當日上限鎖定`;
+                    lockDayBtn.className = "bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm px-4 py-2 rounded-xl transition shadow-md cursor-pointer";
+                } else {
+                    lockDayBtn.innerText = `🔒 鎖定當日上限 (禁止新增)`;
+                    lockDayBtn.className = "bg-rose-600 hover:bg-rose-700 text-white font-bold text-sm px-4 py-2 rounded-xl transition shadow-md cursor-pointer";
+                }
+            } else {
+                markBtn.classList.add('hidden');
+                lockDayBtn.classList.add('hidden');
+            }
+
+            document.getElementById('customAlertModal').style.display = 'flex'; 
+        }
 
         function initSystem() {
             if (calendar) return;
@@ -929,11 +1224,17 @@
                 initialView: 'dayGridMonth', locale: 'zh-tw', height: 'auto', 
                 headerToolbar: { left: 'prev,next today', center: 'title', right: '' },
                 buttonText: { today: '今天' }, validRange: { end: '2027-06-01' },
+                eventOrder: function(a, b) {
+                    const ordA = (a.extendedProps && a.extendedProps.display_order) ? a.extendedProps.display_order : 999999;
+                    const ordB = (b.extendedProps && b.extendedProps.display_order) ? b.extendedProps.display_order : 999999;
+                    return ordA - ordB;
+                },
 
                 datesSet: function() {
                     applyCalendarDayBadges();
                 },
 
+                // 🎨 月曆小卡片排程渲染 (2026-12-15 起前方顯示 1. 2. 3. 編號)
                 eventContent: function(arg) {
                     const props = arg.event.extendedProps;
                     const isRelocateStr = props.is_relocate ? "🚚 " : "";
@@ -950,12 +1251,17 @@
                     const assistStr = props.container_type ? ` ｜ ${props.container_type}` : "";
                     const workerStr = props.worker_name ? props.worker_name.split(' ')[0] : "未填";
 
+                    const showOrderBadge = isOrderingEnabled(arg.event.startStr) && props.display_order;
+                    const orderBadgeHtml = showOrderBadge
+                        ? `<span class="bg-amber-300 text-zinc-950 font-black text-xs px-1.5 py-0.5 rounded border border-amber-400 shrink-0 shadow-2xs leading-none mr-1">${props.display_order}.</span>`
+                        : "";
+
                     const line1 = `${isRelocateStr}${typeEmoji} ${floorStr}${deptStr} ➔ ${machineStr}`;
                     const line2 = `${statusStr}${assistStr} ｜ ${workerStr}`;
 
                     return {
                         html: `<div class="flex flex-col text-xs leading-tight py-0.5 px-0.5 overflow-hidden">
-                            <div class="font-black truncate text-white tracking-tight">${line1}</div>
+                            <div class="font-black truncate text-white tracking-tight flex items-center">${orderBadgeHtml}<span class="truncate">${line1}</span></div>
                             <div class="text-[11px] font-semibold opacity-90 truncate text-zinc-100">${line2}</div>
                         </div>`
                     };
@@ -978,166 +1284,47 @@
                     const autoStatus = (curF === targetF && targetF !== '未填') ? '已完成' : '未完成';
                     const moveSt = props.move_status || autoStatus;
                     const isLockedTag = lockedDatesMap[info.event.startStr] ? '\n🔒 [當日排程已達上限]' : '';
+                    const ordStr = (isOrderingEnabled(info.event.startStr) && props.display_order) ? `\n🔢 當日排程順序: 第 ${props.display_order} 順位` : '';
                     
-                    const tooltipText = `${relocateStr}📅 預約日期: ${info.event.startStr}${isLockedTag}\n📦 機台狀態/協助: ${statusStr}${assistStr} (${props.workType || '吊運'})\n🏢 機台所在 ➔ 移動到哪: ${curF} ➔ ${targetF} (${moveSt})\n站點: ${props.department || ''}\n🔧 機台名稱: ${props.machine || '未填'}\n👤 負責人/電話: ${props.worker_name || '未填'}\n📦 件數/總重/純設備重: ${weightStr}${craneNoStr}${mainW}${mainS}${poNoStr}${rem}`;
+                    const tooltipText = `${relocateStr}📅 預約日期: ${info.event.startStr}${isLockedTag}${ordStr}\n📦 機台狀態/協助: ${statusStr}${assistStr} (${props.workType || '吊運'})\n🏢 機台所在 ➔ 移動到哪: ${curF} ➔ ${targetF} (${moveSt})\n站點: ${props.department || ''}\n🔧 機台名稱: ${props.machine || '未填'}\n👤 負責人/電話: ${props.worker_name || '未填'}\n📦 件數/總重/純設備重: ${weightStr}${craneNoStr}${mainW}${mainS}${poNoStr}${rem}`;
                     info.el.setAttribute('title', tooltipText);
                 },
 
                 dateClick: function(info) {
-                    const targetDate = info.dateStr;
-                    activeDateStr = targetDate;
-                    const dayEvents = localSchedules.filter(item => {
-                        if (!item.date) return false;
-                        const dStr = item.date.toString().trim();
-                        return dStr === targetDate || dStr.replace(/\//g, '-') === targetDate;
-                    });
-                    
-                    const countBE = dayEvents.filter(e => e.department === "BE/Recon" || e.department === "BE-Recon").length;
-                    const countFC = dayEvents.filter(e => e.department === "FC").length;
-                    const countRDL = dayEvents.filter(e => e.department === "RDL").length;
-
-                    let tableRowsHtml = "";
-                    if (dayEvents.length > 0) {
-                        const sortedEvents = [...dayEvents].sort((a,b) => {
-                            const aTime = a.time || "";
-                            const bTime = b.time || "";
-                            return bTime.localeCompare(aTime);
-                        });
-                        sortedEvents.forEach(e => {
-                            const parsed = parseWorkerInfo(e.worker_name, e.weight_count);
-                            
-                            let typeBadge = `<span class="bg-red-100 text-red-800 border border-red-300 px-2 py-0.5 rounded-md text-xs font-black">🔴 吊運</span>`;
-                            if (e.workType === "電梯") {
-                                typeBadge = `<span class="bg-amber-100 text-amber-800 border border-amber-300 px-2 py-0.5 rounded-md text-xs font-black">🟡 電梯</span>`;
-                            } else if (e.workType === "平移") {
-                                typeBadge = `<span class="bg-blue-100 text-blue-800 border border-blue-300 px-2 py-0.5 rounded-md text-xs font-black">🔵 平移</span>`;
-                            }
-                            
-                            const deptColor = getDeptColor(e.department || "");
-                            const deptBadge = `<span class="text-white px-2 py-0.5 rounded-md text-xs font-bold shadow-xs" style="background-color: ${deptColor}">${e.department || '未填'}</span>`;
-                            
-                            const curF = e.floor || '未填';
-                            const targetF = e.target_floor || '未填';
-                            const autoStatus = (curF === targetF && targetF !== '未填') ? '已完成' : '未完成';
-                            const moveSt = e.move_status || autoStatus;
-                            const statusColor = moveSt === '已完成' ? 'text-emerald-700 bg-emerald-50 border-emerald-300' : 'text-amber-700 bg-amber-50 border-amber-300';
-                            
-                            const floorProgressHtml = `
-                                <div class="flex flex-col">
-                                    <span class="font-extrabold text-zinc-900 text-xs">${curF} ➔ ${targetF}</span>
-                                    <span class="text-[10px] font-bold border px-1 py-0.2 rounded w-max mt-0.5 ${statusColor}">(${moveSt})</span>
-                                </div>
-                            `;
-
-                            const relocateBadge = e.is_relocate ? `<span class="bg-amber-500 text-white font-extrabold px-1.5 py-0.5 rounded text-[10px] mr-1">🚚 移機</span>` : '';
-                            const statusStr = getMachineStatusText(e.time);
-                            const assistBadge = e.container_type ? `<span class="bg-emerald-100 text-emerald-900 border border-emerald-300 px-1.5 py-0.5 rounded text-xs font-bold ml-1">${e.container_type}</span>` : '';
-
-                            const remarksScrollBox = e.remarks 
-                                ? `<div class="max-h-[85px] overflow-y-auto pr-1 bg-zinc-50/70 p-1.5 rounded border border-zinc-200 text-zinc-500 text-xs font-medium break-words whitespace-pre-line text-left scrollbar-thin">${e.remarks}</div>`
-                                : `<span class="text-zinc-400 font-normal">-</span>`;
-
-                            tableRowsHtml += `<tr class="border-b border-zinc-200 hover:bg-zinc-50 transition text-zinc-800 font-semibold text-sm">
-                                <td class="p-3 font-bold">${relocateBadge}<span class="text-zinc-900">${statusStr}</span> ${assistBadge} <div class="mt-1">${typeBadge}</div></td>
-                                <td class="p-3">${floorProgressHtml}</td>
-                                <td class="p-3">${deptBadge}</td>
-                                <td class="p-3 text-zinc-900 font-black">${e.machine || '未填'}</td>
-                                <td class="p-3 font-bold text-zinc-700">${e.worker_name || parsed.displayName}</td>
-                                <td class="p-3 text-blue-800 font-extrabold text-xs">${e.weight_count || parsed.displayWeight || '(未填)'}</td>
-                                <td class="p-3 text-emerald-800 font-black text-xs">${e.crane_no || '-'}</td>
-                                <td class="p-3 text-zinc-900 text-xs font-bold">${e.main_weight || '-'}</td>
-                                <td class="p-3 text-zinc-900 text-xs font-bold">${e.main_size || '-'}</td>
-                                <td class="p-3 text-indigo-800 text-xs font-extrabold">${e.po_no || '-'}</td>
-                                <td class="p-3 max-w-[250px]">${remarksScrollBox}</td>
-                            </tr>`;
-                        });
-                    } else {
-                        tableRowsHtml = `<tr><td colspan="11" class="p-8 text-center text-zinc-400 font-medium text-sm">➔ 本日目前產線無 any 吊運、電梯或平移預約排程</td></tr>`;
-                    }
-
-                    const tableContainerHtml = `
-                        <div class="overflow-x-auto rounded-xl border border-zinc-200 shadow-xs bg-white mt-1 scrollbar-thin">
-                            <table class="w-full min-w-[1450px] text-left border-collapse">
-                                <thead>
-                                    <tr class="bg-zinc-100 border-b border-zinc-200 text-zinc-700 font-extrabold text-xs tracking-wide whitespace-nowrap">
-                                        <th class="p-3 w-[150px]">機台狀態 / 協助</th>
-                                        <th class="p-3 w-[160px]">機台所在 ➔ 移動到哪</th>
-                                        <th class="p-3 w-[100px]">站點</th>
-                                        <th class="p-3 w-[150px]">預約機台名稱</th>
-                                        <th class="p-3 w-[170px]">負責人姓名 / 連絡電話</th>
-                                        <th class="p-3 w-[170px]">件數 / 總重 / 純設備重</th>
-                                        <th class="p-3 w-[140px] text-emerald-800 font-black">🏷️ AP吊運單號</th>
-                                        <th class="p-3 w-[130px] text-blue-800 font-black">⚙️ 機台最大重量</th>
-                                        <th class="p-3 w-[130px] text-blue-800 font-black">📏 最大尺寸</th>
-                                        <th class="p-3 w-[120px] text-indigo-800 font-black">📋 PO號碼</th>
-                                        <th class="p-3 min-w-[200px]">詳細備註事項說明 (支援下拉滑動)</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    ${tableRowsHtml}
-                                </tbody>
-                            </table>
-                        </div>`;
-                    
-                    const markTagText = specialDatesMap[targetDate] ? `【${specialDatesMap[targetDate]}】` : '';
-                    const lockStatusTag = lockedDatesMap[targetDate] ? `<span class="bg-rose-600 text-white font-black text-xs px-2 py-0.5 rounded shadow-xs ml-2">🔒 已達上限（已鎖定）</span>` : '';
-
-                    document.getElementById('modalTitle').innerHTML = `📅 【 ${targetDate} 排程核心數據總覽 】 ${markTagText} ${lockStatusTag}`;
-                    document.getElementById('modalStatsTitle').innerText = `➔ 當日總計機台 ➔ BE/Recon: ${countBE}台, FC: ${countFC}台, RDL: ${countRDL}台`;
-                    
-                    document.getElementById('modalBody').innerHTML = tableContainerHtml;
-                    document.getElementById('modalDeleteBtn').classList.add('hidden'); 
-                    document.getElementById('modalWorkTypeButtonsGroup').classList.add('hidden'); 
-                    document.getElementById('modalSaveFieldsBtn').classList.add('hidden'); 
-                    document.getElementById('modalCopyBtn').classList.add('hidden'); 
-
-                    const isSuper = (currentAdminDept === "SUPER_ADMIN");
-                    const markBtn = document.getElementById('modalSpecialDateBtn');
-                    const lockDayBtn = document.getElementById('modalLockDayBtn');
-
-                    if (isSuper) {
-                        markBtn.classList.remove('hidden');
-                        if (specialDatesMap[targetDate]) {
-                            markBtn.innerText = `⛈️ 編輯/清除本日特殊標記 (${specialDatesMap[targetDate]})`;
-                            markBtn.className = "bg-red-600 hover:bg-red-700 text-white font-bold text-sm px-4 py-2 rounded-xl transition shadow-md";
-                        } else {
-                            markBtn.innerText = `⛈️ 設定本日特殊標記`;
-                            markBtn.className = "bg-amber-600 hover:bg-amber-700 text-white font-bold text-sm px-4 py-2 rounded-xl transition shadow-md";
-                        }
-
-                        lockDayBtn.classList.remove('hidden');
-                        if (lockedDatesMap[targetDate]) {
-                            lockDayBtn.innerText = `🔓 解除當日上限鎖定`;
-                            lockDayBtn.className = "bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm px-4 py-2 rounded-xl transition shadow-md cursor-pointer";
-                        } else {
-                            lockDayBtn.innerText = `🔒 鎖定當日上限 (禁止新增)`;
-                            lockDayBtn.className = "bg-rose-600 hover:bg-rose-700 text-white font-bold text-sm px-4 py-2 rounded-xl transition shadow-md cursor-pointer";
-                        }
-                    } else {
-                        markBtn.classList.add('hidden');
-                        lockDayBtn.classList.add('hidden');
-                    }
-
-                    document.getElementById('customAlertModal').style.display = 'flex'; 
+                    openDayOverviewModal(info.dateStr);
                 },
                 
+                // 📋 單筆卡片點擊詳細彈窗
                 eventClick: function(info) {
                     const props = info.event.extendedProps;
                     activeSelectedDocId = info.event.id;
                     activeSelectedDocDept = props.department;
                     activeSelectedDocType = props.workType || "吊運";
                     activeSelectedProps = props; 
-                    const activeFloor = props.floor || "1F";
+                    const activeFloor = props.department === "2樓" ? "2F" : (props.floor || "1F");
                     const activeTargetFloor = props.target_floor || "6F";
                     
                     const isSuper = (currentAdminDept === "SUPER_ADMIN");
-                    const cleanD = (str) => str ? str.replace('-', '/') : '';
-                    const hasPermission = (isSuper || (currentAdminDept && cleanD(currentAdminDept) === cleanD(activeSelectedDocDept)));
+                    const hasPermission = canManageDept(currentAdminDept, activeSelectedDocDept);
+                    const showOrderFeature = isOrderingEnabled(info.event.startStr);
 
-                    let dateContentHtml = "", floorContentHtml = "", statusContentHtml = "", assistContentHtml = "", workTypeContentHtml = "";
+                    let dateContentHtml = "", orderContentHtml = "", floorContentHtml = "", statusContentHtml = "", assistContentHtml = "", workTypeContentHtml = "";
                     const currentStatusRaw = props.timePeriod || "新機(國內)";
                     const isOldMachine = currentStatusRaw.startsWith("舊機");
                     const isOverseas = currentStatusRaw.includes("海外");
+
+                    if (showOrderFeature) {
+                        const curOrderVal = props.display_order || props.order_num || 1;
+                        if (isSuper) {
+                            orderContentHtml = `
+                                • <b>當日排程順序 (最高權限專用)：</b>
+                                <input type="number" id="modalOrderNumInput" value="${curOrderVal}" min="1" class="w-20 bg-amber-50 border border-amber-300 text-amber-950 font-black rounded px-2 py-0.5 text-xs focus:outline-none ml-1">
+                                <span class="text-xs text-zinc-400 ml-1 font-normal">(數字越小越優先排列)</span><br>
+                            `;
+                        } else {
+                            orderContentHtml = `• <b>當日排程順序：</b><span class="text-zinc-900 font-black bg-amber-100 px-2 py-0.5 rounded border border-amber-300">第 ${curOrderVal} 順位</span> <span class="text-xs text-zinc-400 font-normal">(僅最高權限可調整)</span><br>`;
+                        }
+                    }
 
                     if (hasPermission) {
                         dateContentHtml = `<input type="date" id="modalDateInput" value="${info.event.startStr}" class="bg-white border border-zinc-300 text-zinc-800 font-bold rounded-md px-2 py-0.5 ml-1 text-sm focus:outline-none focus:ring-1 focus:ring-zinc-400">`;
@@ -1164,11 +1351,14 @@
                             </div>
                         ` : ``;
 
+                        const isFloorLocked = (props.department === "2樓" && !isSuper);
+                        const floorLockAttrs = isFloorLocked ? `readonly class="w-24 bg-orange-50 border border-orange-300 text-orange-900 font-bold rounded px-2 py-0.5 text-xs cursor-not-allowed"` : `class="w-24 bg-zinc-50 border border-zinc-300 text-zinc-800 font-bold rounded px-2 py-0.5 text-xs focus:outline-none"`;
+
                         floorContentHtml = `
                             <div class="flex flex-col gap-1 mt-1">
                                 <div class="inline-flex flex-wrap items-center gap-1.5 bg-white p-1.5 rounded-lg border border-zinc-200">
                                     <span class="text-xs text-zinc-500 font-bold">機台所在:</span>
-                                    <input type="text" id="modalFloorInput" value="${activeFloor}" placeholder="例如：1F" class="w-24 bg-zinc-50 border border-zinc-300 text-zinc-800 font-bold rounded px-2 py-0.5 text-xs focus:outline-none">
+                                    <input type="text" id="modalFloorInput" value="${activeFloor}" placeholder="例如：1F" ${floorLockAttrs}>
                                     <span class="text-xs text-zinc-500 font-bold">➔ 移動到哪:</span>
                                     <input type="text" id="modalTargetFloorInput" value="${activeTargetFloor}" placeholder="例如：6F / A區" class="w-32 bg-zinc-50 border border-zinc-300 text-zinc-800 font-bold rounded px-2 py-0.5 text-xs focus:outline-none">
                                     <span class="text-xs font-extrabold text-emerald-800">狀態: (${currentStatus})</span>
@@ -1281,6 +1471,7 @@
                     const detailHtml = `<div class="bg-zinc-50 p-4 rounded-xl border border-zinc-200 text-base">` +
                         relocateBlock +
                         `• <b>預約日期：</b>${dateContentHtml}<br>` +
+                        orderContentHtml +
                         `• <b>機台狀態：</b>${statusContentHtml}<br>` +
                         `• <b>需求協助：</b>${assistContentHtml}<br>` +
                         `• <b>作業項目：</b><span class="text-blue-700 font-black">${activeSelectedDocType}</span><br>` +
@@ -1380,6 +1571,9 @@
                 }
 
                 let floorVal = document.getElementById('modalFloorInput') ? document.getElementById('modalFloorInput').value.trim() : null;
+                if (activeSelectedDocDept === "2樓" && currentAdminDept !== "SUPER_ADMIN") {
+                    floorVal = "2F";
+                }
                 let targetFloorVal = document.getElementById('modalTargetFloorInput') ? document.getElementById('modalTargetFloorInput').value.trim() : null;
                 
                 const mStatus = document.getElementById('modalMachineStatus') ? document.getElementById('modalMachineStatus').value : null;
@@ -1434,6 +1628,15 @@
                     if (finalStatus) updatePayload.time = finalStatus;
                     if (mAssist) updatePayload.container_type = mAssist;
 
+                    // 僅最高權限 (SUPER_ADMIN) 於 12/15 之後可更新順序編號
+                    const orderInputEl = document.getElementById('modalOrderNumInput');
+                    if (currentAdminDept === "SUPER_ADMIN" && orderInputEl && isOrderingEnabled(dStr)) {
+                        const parsedOrder = parseInt(orderInputEl.value, 10);
+                        if (!isNaN(parsedOrder) && parsedOrder > 0) {
+                            updatePayload.order_num = parsedOrder;
+                        }
+                    }
+
                     await updateDoc(docRef, updatePayload);
                     alert("🎉 變更儲存成功！內容、位置進度、作業項目與單號已即時同步雲端。"); 
                     closeCustomModal();
@@ -1451,7 +1654,7 @@
                 let targetDate = document.getElementById('modalDateInput') ? document.getElementById('modalDateInput').value : activeSelectedProps.date;
                 
                 if (!targetDate) {
-                    alert("🚨 請選擇複製排程的目标日期！");
+                    alert("🚨 請選擇複製排程的目標日期！");
                     return;
                 }
 
@@ -1460,7 +1663,10 @@
                     return;
                 }
 
+                const targetDept = activeSelectedDocDept || activeSelectedProps.department;
                 let floorVal = document.getElementById('modalFloorInput') ? document.getElementById('modalFloorInput').value.trim() : (activeSelectedProps.floor || "1F");
+                if (targetDept === "2樓") floorVal = "2F";
+
                 let targetFloorVal = document.getElementById('modalTargetFloorInput') ? document.getElementById('modalTargetFloorInput').value.trim() : (activeSelectedProps.target_floor || "6F");
 
                 const mStatus = document.getElementById('modalMachineStatus') ? document.getElementById('modalMachineStatus').value : null;
@@ -1474,8 +1680,6 @@
                 let superOverride = document.getElementById('modalSuperStatusSelect') ? document.getElementById('modalSuperStatusSelect').value : "AUTO";
                 let computedStatus = (superOverride !== "AUTO") ? superOverride : ((floorVal === targetFloorVal) ? "已完成" : "未完成");
                 let workTypeVal = document.getElementById('modalWorkTypeSelect') ? document.getElementById('modalWorkTypeSelect').value : (activeSelectedDocType || "吊運");
-                
-                const targetDept = activeSelectedDocDept || activeSelectedProps.department;
 
                 let p = document.getElementById('modalPiecesInput') ? document.getElementById('modalPiecesInput').value.trim() : "";
                 let gw = document.getElementById('modalWeightInput') ? document.getElementById('modalWeightInput').value.trim() : "";
@@ -1521,6 +1725,17 @@
                     secret_key: BACKEND_SECRET,
                     created_at: new Date().toISOString()
                 };
+
+                // 若目標日期 >= 2026-12-15，自動賦予該日下一個順位編號
+                if (isOrderingEnabled(targetDate)) {
+                    const cleanTarget = targetDate.replace(/\//g, '-');
+                    const dayItems = localSchedules.filter(item => (item.date || "").toString().trim().replace(/\//g, '-') === cleanTarget);
+                    const maxOrd = dayItems.reduce((max, item) => {
+                        const val = parseInt(item.display_order || item.order_num, 10) || 0;
+                        return val > max ? val : max;
+                    }, 0);
+                    payload.order_num = Math.max(dayItems.length, maxOrd) + 1;
+                }
 
                 try {
                     const uniqueId = Date.now() % 100000; 
@@ -1596,7 +1811,7 @@
                 }
             });
 
-            // 區間匯出 CSV (按需查詢全庫)
+            // 區間匯出 CSV
             document.getElementById('publicExportRangeBtn').addEventListener('click', async () => {
                 const startD = document.getElementById('publicExportStartDate').value;
                 const endD = document.getElementById('publicExportEndDate').value;
@@ -1670,7 +1885,7 @@
                 }
             });
 
-            // 全歷史總表 CSV (按需查詢全庫)
+            // 全歷史總表 CSV
             document.getElementById('publicExportCsvBtn').addEventListener('click', async () => {
                 if (!confirm("📥 是否確認下載『雲端全資料庫總報表』CSV 檔案？")) return;
 
@@ -1869,7 +2084,7 @@
             });
         }
 
-        // 快速新增表單送出（含鎖定日檢查防呆：請聯絡信宏/汯勳）
+        // 快速新增表單送出
         const form = document.getElementById('scheduleForm');
         if (form) {
             form.onsubmit = async function(e) {
@@ -1886,7 +2101,7 @@
                 }
 
                 const inputDept = document.getElementById('department').value;
-                const inputFloor = document.getElementById('floor').value.trim();
+                const inputFloor = (inputDept === "2樓") ? "2F" : document.getElementById('floor').value.trim();
                 const inputTargetFloor = document.getElementById('targetFloor').value.trim();
 
                 const mStatus = document.getElementById('machineStatus').value;
@@ -1931,6 +2146,18 @@
                     secret_key: BACKEND_SECRET, 
                     created_at: new Date().toISOString()
                 };
+
+                // 若預約日期 >= 2026-12-15，自動計算並寫入當日下一個順序編號
+                if (isOrderingEnabled(inputDate)) {
+                    const cleanTarget = inputDate.replace(/\//g, '-');
+                    const dayItems = localSchedules.filter(item => (item.date || "").toString().trim().replace(/\//g, '-') === cleanTarget);
+                    const maxOrd = dayItems.reduce((max, item) => {
+                        const val = parseInt(item.display_order || item.order_num, 10) || 0;
+                        return val > max ? val : max;
+                    }, 0);
+                    payload.order_num = Math.max(dayItems.length, maxOrd) + 1;
+                }
+
                 try {
                     const uniqueId = Date.now() % 100000; 
                     const safeDeptName = payload.department.replace('/', '-'); 
@@ -1942,7 +2169,11 @@
                     alert('🎉 排程已成功同步至雲端資料庫！');
                     document.getElementById('name').value = ''; 
                     document.getElementById('machine').value = ''; 
-                    document.getElementById('floor').value = '';
+                    if (document.getElementById('department').value === '2樓') {
+                        document.getElementById('floor').value = '2F';
+                    } else {
+                        document.getElementById('floor').value = '';
+                    }
                     document.getElementById('targetFloor').value = '';
                     document.getElementById('inputCraneNo').value = '';
                     document.getElementById('inputPieces').value = ''; 
